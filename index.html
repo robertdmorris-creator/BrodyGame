@@ -1,0 +1,350 @@
+ }
+ !DOCTYP<htE html>
+ml lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mega Obby Adventure</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', sans-serif; background: #87CEEB; }
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #333;
+            user-select: none;
+       .stat-box {
+            background: rgba(255, 255, 255, 0.9);
+            padding: 10px 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            margin-bottom: 10px;
+            font-weight: bold;
+            font-size: 1.2rem;
+            text-transform: uppercase;
+            border: 3px solid #4CAF50;
+        }
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #444;
+            background: rgba(255, 255, 255, 0.7);
+            padding: 8px 20px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+            font-weight: bold;
+        }
+        #death-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255, 255, 255, 0.5);
+            display: none;
+            justify-content: center;
+            align-items: center;
+            color: #ff4444;
+            font-size: 4rem;
+            font-weight: 900;
+            pointer-events: none;
+            text-shadow: 2px 2px 0 #fff;
+            z-index: 10;
+        }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="ui">
+        <div class="stat-box">Stage: <span id="stage-num">1</span></div>
+        <div class="stat-box">Time: <span id="timer">0.0</span>s</div>
+    </div>
+
+    <div id="controls-hint">WASD to Move | Space to Jump | Click to Capture Mouse</div>
+    <div id="death-screen">OOF!</div>
+
+    <script>
+        const GRAVITY = 0.012;      
+        const JUMP_FORCE = 0.45;    
+        const MOVE_SPEED = 0.18;    
+        const MOUSE_SENSITIVITY = 0.002;
+        const STEP_Z = -14;  
+
+        let scene, camera, renderer, clock;
+        let player, playerVelocity = new THREE.Vector3();
+        let canJump = false;
+        let obstacles = [];
+        let checkpoints = [];
+        let currentCheckpointIdx = 0;
+        let startTime = Date.now();
+        let isDead = false;
+
+        const keys = {};
+        document.addEventListener('keydown', (e) => keys[e.code] = true);
+        document.addEventListener('keyup', (e) => keys[e.code] = false);
+        
+        document.body.addEventListener('click', () => {
+            document.body.requestPointerLock();
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (document.pointerLockElement === document.body) {
+                player.rotation.y -= e.movementX * MOUSE_SENSITIVITY;
+                const pitch = camera.rotation.x - e.movementY * MOUSE_SENSITIVITY;
+                camera.rotation.x = Math.max(-Math.PI/2, Math.min(Math.PI/2, pitch));
+            }
+        });
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87CEEB); 
+            scene.fog = new THREE.Fog(0x87CEEB, 20, 300);
+
+            camera = new THREE.PerspectiveCamera(80, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+            scene.add(ambientLight);
+
+            const sun = new THREE.DirectionalLight(0xffffff, 1);
+            sun.position.set(50, 150, 50);
+            sun.castShadow = true;
+            sun.shadow.camera.left = -200;
+            sun.shadow.camera.right = 200;
+            sun.shadow.camera.top = 200;
+            sun.shadow.camera.bottom = -200;
+            scene.add(sun);
+
+            const playerGeo = new THREE.BoxGeometry(1, 2, 1);
+            const playerMat = new THREE.MeshStandardMaterial({ color: 0x0055ff });
+            player = new THREE.Mesh(playerGeo, playerMat);
+            player.position.set(0, 5, 0);
+            player.castShadow = true;
+            scene.add(player);
+            
+            player.add(camera);
+            camera.position.set(0, 0.8, 0);
+
+            createLevel();
+
+            clock = new THREE.Clock();
+            animate();
+        }
+
+        function createPlatform(x, y, z, w, h, d, color = 0xcccccc, isHazard = false) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mat = new THREE.MeshStandardMaterial({ color: color, roughness: 0.8 });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(x, y, z);
+            mesh.receiveShadow = true;
+            mesh.castShadow = true;
+            scene.add(mesh);
+            
+            const platform = { mesh, isHazard, type: 'static', initialX: x, initialY: y, initialZ: z };
+            obstacles.push(platform);
+            return platform;
+        }
+
+        function createCheckpoint(x, y, z) {
+            const plat = createPlatform(x, y, z, 10, 0.5, 10, 0x4CAF50); 
+            checkpoints.push(new THREE.Vector3(x, y + 2, z));
+            return plat;
+        }
+
+        function createLevel() {
+            let z = 0;
+            let y = 0;
+
+            // STAGE 1: THE BASICS
+            createCheckpoint(0, y, z);
+            
+            z += STEP_Z; createPlatform(0, y, z, 5, 0.5, 5, 0x999999);
+            z += STEP_Z; y += 2; createPlatform(6, y, z, 5, 0.5, 5, 0x999999);
+            z += STEP_Z; y += 2; createPlatform(-6, y, z, 5, 0.5, 5, 0x999999);
+            
+            // STAGE 2: THE LAVA RAILS
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            z += STEP_Z; 
+            createPlatform(0, y, z - 8, 2, 0.5, 18, 0xff0000, true); // Lava floor
+            createPlatform(-5, y + 1, z, 3, 0.5, 3, 0x999999);
+            z += STEP_Z; createPlatform(5, y + 1, z, 3, 0.5, 3, 0x999999);
+            z += STEP_Z; createPlatform(-5, y + 1, z, 3, 0.5, 3, 0x999999);
+
+            // STAGE 3: FADING PLANKS
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            for(let i=0; i<3; i++) {
+                z += STEP_Z;
+                let p = createPlatform(0, y, z, 5, 0.5, 5, 0x8B4513);
+                p.type = 'fading';
+                p.offset = i * 2;
+            }
+
+            // STAGE 4: MOVING PLATFORMS (NEW)
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            z += STEP_Z;
+            let m1 = createPlatform(0, y, z, 4, 0.5, 4, 0x33b5e5);
+            m1.type = 'moving_side';
+            
+            z += STEP_Z;
+            let m2 = createPlatform(0, y, z, 4, 0.5, 4, 0x33b5e5);
+            m2.type = 'moving_side';
+            m2.offset = Math.PI;
+
+            // STAGE 5: THE WINDMILL
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            z += STEP_Z;
+            let spinnerBase = createPlatform(0, y, z, 10, 0.5, 10, 0x999999);
+            const barGeo = new THREE.BoxGeometry(16, 1, 1);
+            const barMat = new THREE.MeshStandardMaterial({ color: 0xff0000 });
+            const bar = new THREE.Mesh(barGeo, barMat);
+            bar.position.set(0, 1, 0);
+            spinnerBase.mesh.add(bar);
+            spinnerBase.type = 'spinner';
+
+            // STAGE 6: THE TIGHTROPE (NEW)
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            z += STEP_Z;
+            createPlatform(0, y, z - 10, 0.8, 0.5, 25, 0x555555); // Very narrow path
+            z -= 20;
+
+            // STAGE 7: VERTICAL ASCENT (NEW)
+            z += STEP_Z; y += 1; createCheckpoint(0, y, z);
+            
+            for(let i=0; i<5; i++) {
+                z += STEP_Z / 2;
+                y += 3;
+                let side = (i % 2 === 0) ? 5 : -5;
+                createPlatform(side, y, z, 4, 0.5, 4, 0x999999);
+            }
+
+            // FINAL GOAL
+            z += STEP_Z;
+            createCheckpoint(0, y, z);
+            
+            const goalGeo = new THREE.TorusGeometry(5, 0.8, 16, 100);
+            const goalMat = new THREE.MeshStandardMaterial({ color: 0xFFD700, emissive: 0xFFD700, emissiveIntensity: 0.2 });
+            const goal = new THREE.Mesh(goalGeo, goalMat);
+            goal.position.set(0, y + 8, z - 15);
+            scene.add(goal);
+        }
+
+        function die() {
+            if (isDead) return;
+            isDead = true;
+            document.getElementById('death-screen').style.display = 'flex';
+            
+            setTimeout(() => {
+                player.position.copy(checkpoints[currentCheckpointIdx]);
+                playerVelocity.set(0,0,0);
+                isDead = false;
+                document.getElementById('death-screen').style.display = 'none';
+            }, 800);
+        }
+
+        function updatePhysics() {
+            if (isDead) return;
+
+            playerVelocity.y -= GRAVITY;
+            player.position.y += playerVelocity.y;
+
+            const direction = new THREE.Vector3();
+            if (keys['KeyW']) direction.z -= 1;
+            if (keys['KeyS']) direction.z += 1;
+            if (keys['KeyA']) direction.x -= 1;
+            if (keys['KeyD']) direction.x += 1;
+            
+            direction.applyQuaternion(player.quaternion);
+            direction.normalize();
+            
+            player.position.x += direction.x * MOVE_SPEED;
+            player.position.z += direction.z * MOVE_SPEED;
+
+            const playerBox = new THREE.Box3().setFromObject(player);
+            let onGround = false;
+
+            obstacles.forEach(obj => {
+                const platformBox = new THREE.Box3().setFromObject(obj.mesh);
+                
+                if (playerBox.intersectsBox(platformBox)) {
+                    // Hazard or invisible fading platform
+                    if (obj.isHazard || (obj.type === 'fading' && obj.mesh.material.opacity < 0.3)) {
+                        die();
+                    } else if (playerVelocity.y < 0 && player.position.y > platformBox.min.y) {
+                        // Sticky feet to moving platforms
+                        if(obj.type === 'moving_side') {
+                           player.position.x += (Math.cos(performance.now() * 0.002 + (obj.offset || 0)) * 0.1);
+                        }
+                        
+                        player.position.y = platformBox.max.y + 1;
+                        playerVelocity.y = 0;
+                        onGround = true;
+                    }
+                }
+            });
+
+            if (onGround) {
+                canJump = true;
+                if (keys['Space']) {
+                    playerVelocity.y = JUMP_FORCE;
+                    canJump = false;
+                }
+            }
+
+            checkpoints.forEach((cp, idx) => {
+                if (player.position.distanceTo(cp) < 6) {
+                    if (idx > currentCheckpointIdx) {
+                        currentCheckpointIdx = idx;
+                        document.getElementById('stage-num').innerText = idx + 1;
+                    }
+                }
+            });
+
+            if (player.position.y < -30) die();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now() * 0.002;
+
+            obstacles.forEach(obj => {
+                if (obj.type === 'fading') {
+                    const val = (Math.sin(time + (obj.offset || 0)) + 1) / 2;
+                    obj.mesh.material.transparent = true;
+                    obj.mesh.material.opacity = val < 0.2 ? 0.1 : val;
+                }
+                if (obj.type === 'spinner') {
+                    obj.mesh.rotation.y += 0.05;
+                }
+                if (obj.type === 'moving_side') {
+                    obj.mesh.position.x = obj.initialX + Math.sin(time + (obj.offset || 0)) * 8;
+                }
+            });
+
+            updatePhysics();
+            
+            if (!isDead) {
+                document.getElementById('timer').innerText = ((Date.now() - startTime) / 1000).toFixed(1);
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = init;
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</
